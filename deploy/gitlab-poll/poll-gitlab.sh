@@ -123,11 +123,13 @@ require_memory() {
 
 run_build() {
     local name=$1 image=$2 memory=$3 swap=$4; shift 4
+    local pid_limit=128
+    if [[ $name == api ]]; then pid_limit=384; fi
     require_memory "$memory" "$swap"
     build_container=hamkke-gitlab-build-$upload_id-$name
     timeout --kill-after=20s 18m docker run --rm --pull=missing --name "$build_container" --init \
         --user "$build_uid:$build_uid" --read-only --network bridge --cap-drop ALL --security-opt no-new-privileges \
-        --cpus 0.65 --memory "${memory}m" --memory-swap "$((memory+swap))m" --pids-limit 128 --log-driver none --ulimit core=0:0 \
+        --cpus 0.65 --memory "${memory}m" --memory-swap "$((memory+swap))m" --pids-limit "$pid_limit" --log-driver none --ulimit core=0:0 \
         --tmpfs /tmp:rw,nosuid,nodev,size=32m,mode=1777 \
         --mount "type=bind,source=$work/$name,target=/work" --workdir /work "$image" "$@"
     build_container=
