@@ -14,6 +14,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -22,7 +24,13 @@ import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static kr.hamkkejaram.aiobs.TestReceipts.moment;
 import static kr.hamkkejaram.aiobs.TestReceipts.obs;
@@ -50,6 +58,7 @@ class AiObservationFlowIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper om;
     @Autowired JdbcTemplate jdbc;
+    @Autowired PlatformTransactionManager transactions;
 
     // ---------- helpers ----------
 
@@ -538,6 +547,53 @@ class AiObservationFlowIntegrationTest {
         Map<String, Object> empty = receiptFor(session(parent, childId));
         empty.put("obs", obs("아이가 산만해 보여요.", List.of(), List.of(), List.of(moment(1, "주의가 부족해요.")), 1));
         assertRejected(parent, childId, sign(empty));
+    }
+
+    @Test
+    void hidingHomeObservationDuringTeacherPublicationKeepsBothChanges() throws Exception {
+        Account parent = signup("PARENT");
+        Account teacher = signup("TEACHER");
+        long childId = createChild(parent);
+        agree(parent, childId);
+        link(parent, teacher, childId);
+        share(parent, childId, true, false);
+        long id = save(parent, childId, receiptFor(session(parent, childId))).at("/observation/id").asLong();
+        String observationPath = path(childId, "/ai-observations/" + id);
+        String receipt = sign(reviewClaims(teacher.id(), childId, id));
+
+        var hideStarted = new CountDownLatch(1);
+        var hide = new AtomicReference<Future<MvcResult>>();
+        try (var requests = Executors.newSingleThreadExecutor()) {
+            // Keep the normal publication request's transaction open so the parent request overlaps it.
+            new TransactionTemplate(transactions).executeWithoutResult(transaction -> {
+                try {
+                    mvc.perform(body(auth(post(observationPath + "/review/publish"), teacher), Map.of("receipt", receipt)))
+                            .andExpect(status().isOk());
+                    hide.set(requests.submit(() -> {
+                        hideStarted.countDown();
+                        return mvc.perform(body(auth(put(observationPath + "/teacher-visibility"), parent), Map.of("hidden", true)))
+                                .andReturn();
+                    }));
+                    assertThat(hideStarted.await(2, TimeUnit.SECONDS)).isTrue();
+                    try {
+                        hide.get().get(1, TimeUnit.SECONDS);
+                    } catch (TimeoutException expectedWhilePublicationHasChildLock) {
+                        // Let publication commit, then the parent request can take the same lock.
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            });
+            assertThat(hide.get().get(5, TimeUnit.SECONDS).getResponse().getStatus()).isEqualTo(200);
+        }
+
+        mvc.perform(auth(get(path(childId, "/ai-observations")), parent))
+                .andExpect(jsonPath("$[0].reviewStatus").value("PUBLISHED"))
+                .andExpect(jsonPath("$[0].hiddenFromTeacher").value(true));
+        mvc.perform(auth(get(observationPath + "/review"), teacher)).andExpect(status().isNotFound());
     }
 
     private Map<String,Object> reviewClaims(long teacherId, long childId, long observationId) {

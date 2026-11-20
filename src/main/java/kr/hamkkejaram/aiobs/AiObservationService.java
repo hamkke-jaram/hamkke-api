@@ -214,6 +214,8 @@ public class AiObservationService {
      */
     @Transactional
     public ObservationResponse setTeacherVisibility(AuthUser user, long childId, long observationId, boolean hidden) {
+        // Serialize with teacher publication before reading or updating the shared observation row.
+        access.lockChild(childId);
         access.requireOwner(user, childId);
         AiObservation o = observations.findByIdAndChildId(observationId, childId)
                 .filter(x -> x.getSource() == ObservationSource.HOME)
