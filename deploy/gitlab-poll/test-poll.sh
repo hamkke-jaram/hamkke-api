@@ -120,4 +120,30 @@ prepare moved_main "$WEB_NEW" "$API_OLD"
 run 1
 [[ $(cat "$tmp/events") == 'build web' ]]
 
-echo 'GitLab poll passed eight isolated flow checks.'
+{
+    echo 'set -euo pipefail'
+    echo 'phase=guard-test'
+    echo 'fail() { echo "$*" >&2; exit 1; }'
+    awk '
+        /^require_memory\(\)/ { copy=1 }
+        copy { gsub(/\/proc\/meminfo/, "\"$HAMKKE_POLL_TEST_DIR/meminfo\""); print }
+        copy && /^}/ { exit }
+    ' "$root/poll-gitlab.sh"
+    echo 'require_memory "$@"'
+} > "$tmp/guard.sh"
+
+guard() {
+    local wanted=$1 component=$2 memory=$3 swap=$4 available=$5 swap_free=$6 status=0
+    printf 'MemAvailable: %s kB\nSwapFree: %s kB\n' "$((available*1024))" "$((swap_free*1024))" > "$tmp/meminfo"
+    bash "$tmp/guard.sh" "$component" "$memory" "$swap" > "$tmp/result" 2>&1 || status=$?
+    if [[ $status != "$wanted" ]]; then cat "$tmp/result"; exit 1; fi
+}
+
+guard 0 api 1280 320 700 1019
+guard 1 api 1280 320 699 2048
+guard 1 api 1280 320 700 1018
+guard 1 api 1280 0 700 2048
+guard 1 web 1280 320 1400 2048
+guard 0 web 768 768 380 1275
+
+echo 'GitLab poll passed eight isolated flow checks and six memory guard checks.'

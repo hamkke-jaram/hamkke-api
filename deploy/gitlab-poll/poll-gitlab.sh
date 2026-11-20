@@ -105,17 +105,26 @@ running_revision() {
 }
 
 require_memory() {
-    local memory=$1 swap=$2 available swap_free required_ram required_swap
-    [[ $memory =~ ^[1-9][0-9]{2}$ && $swap =~ ^(0|[1-9][0-9]{0,3})$ ]] && (( memory >= 240 && memory <= 768 && swap <= 2048 )) ||
-        fail 'Build memory must be 240–768 MiB and extra swap 0–2048 MiB.'
+    local component=$1 memory=$2 swap=$3 available swap_free required_ram required_swap
+    local -r web_memory_limit_mib=768 api_memory_limit_mib=1280
+    local memory_limit_mib spill_ram_floor_mib=380
+    case $component in
+        web) memory_limit_mib=$web_memory_limit_mib ;;
+        api) memory_limit_mib=$api_memory_limit_mib ;;
+        *) fail 'Unknown build component.' ;;
+    esac
+    [[ $memory =~ ^[1-9][0-9]{2,3}$ && $swap =~ ^(0|[1-9][0-9]{0,3})$ ]] &&
+        (( memory >= 240 && memory <= memory_limit_mib && swap <= 2048 )) ||
+        fail "$component build memory must be 240–$memory_limit_mib MiB and extra swap 0–2048 MiB."
+    if [[ $component == api ]] && (( memory > web_memory_limit_mib )); then spill_ram_floor_mib=700; fi
     read -r available swap_free < <(awk '/^MemAvailable:/{ram=$2} /^SwapFree:/{swap=$2} END{print ram,swap}' /proc/meminfo)
     [[ $available =~ ^[0-9]+$ && $swap_free =~ ^[0-9]+$ ]] || fail 'Cannot measure build headroom.'
     required_ram=$(( (memory + 55) * 1024 ))
     required_swap=$(( (swap + 64) * 1024 ))
-    if (( swap > 0 && required_ram > 380 * 1024 && available < required_ram )); then
+    if (( swap > 0 && required_ram > spill_ram_floor_mib * 1024 && available < required_ram )); then
         # Reserve spill space for existing inactive pages before admitting the build.
         required_swap=$(( required_swap + required_ram - available ))
-        required_ram=$((380 * 1024))
+        required_ram=$((spill_ram_floor_mib * 1024))
     fi
     (( available >= required_ram )) || fail "Insufficient RAM for the capped $phase. Existing services stay active."
     (( swap == 0 || swap_free >= required_swap )) || fail "Insufficient configured swap for the capped $phase. Existing services stay active."
@@ -125,7 +134,7 @@ run_build() {
     local name=$1 image=$2 memory=$3 swap=$4; shift 4
     local pid_limit=128
     if [[ $name == api ]]; then pid_limit=384; fi
-    require_memory "$memory" "$swap"
+    require_memory "$name" "$memory" "$swap"
     build_container=hamkke-gitlab-build-$upload_id-$name
     timeout --kill-after=20s 18m docker run --rm --pull=missing --name "$build_container" --init \
         --user "$build_uid:$build_uid" --read-only --network bridge --cap-drop ALL --security-opt no-new-privileges \
@@ -166,7 +175,7 @@ root_file "$publisher" && [[ -x $publisher ]] || fail 'Install the fixed root-ow
     fail 'Build images must use the official Node and Temurin repositories.'
 build_web() {
     phase='exporting web source'
-    require_memory "$web_memory" "$web_swap"
+    require_memory web "$web_memory" "$web_swap"
     [[ $web_node_heap =~ ^[1-9][0-9]{2,3}$ ]] && (( web_node_heap >= 220 && web_node_heap <= web_memory + web_swap - 100 )) ||
         fail 'The Node heap must be at least 220 MiB and leave 100 MiB for native allocations and other build processes.'
     export_revision web "$web_key" "$web_url" "$target"
@@ -190,7 +199,7 @@ build_web() {
 
 build_api() {
     phase='exporting API source'
-    require_memory "$api_memory" "$api_swap"
+    require_memory api "$api_memory" "$api_swap"
     export_revision api "$api_key" "$api_url" "$target"
     phase='API build and tests'
     run_build api "$api_image" "$api_memory" "$api_swap" sh -ec '
