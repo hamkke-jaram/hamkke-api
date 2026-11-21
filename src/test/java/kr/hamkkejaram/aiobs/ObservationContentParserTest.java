@@ -29,6 +29,28 @@ class ObservationContentParserTest {
 
     // ---------- 받아들이는 경우 ----------
 
+    /**
+     * AI 서버가 모델 줄이 빠졌을 때 재확인을 지난 태그로 만드는 줄(hamkke-ai fillLinesFromTags)은 모두 받아들인다.
+     * 문구가 바뀌어 여기서 버려지면 선생님 화면의 '가정에서 본 장면'에 다시 태그만 남는다.
+     */
+    @Test
+    void acceptsEveryTagFallbackLine() {
+        List<String> childLabels = List.of("어른과 함께 놀아요", "혼자 놀아요", "한 가지에 푹 빠져 있어요", "자리를 자주 옮겨요",
+                "어른에게 다가가요", "울거나 속상해해요", "싫다고 표현해요", "물건을 던지거나 쳐요", "차분해요");
+        List<String> adultLabels = List.of("놀이에 함께해요", "말을 걸어 줘요", "기다려 줘요", "안아 주거나 달래 줘요",
+                "다른 놀이로 이끌어요", "안 되는 것을 알려 줘요");
+        for (String c : childLabels) {
+            for (String a : adultLabels) {
+                Map<String, Object> o = new java.util.HashMap<>(valid());
+                o.put("childLine", "아이는 " + c + ".");
+                o.put("parentLine", "어른은 " + a + ".");
+                ObservationContent parsed = ObservationContentParser.parse(o);
+                assertThat(parsed.childLine()).as(c).isEqualTo("아이는 " + c + ".");
+                assertThat(parsed.parentLine()).as(a).isEqualTo("어른은 " + a + ".");
+            }
+        }
+    }
+
     @Test
     void readsAValidObservation() {
         ObservationContent c = ObservationContentParser.parse(valid());
