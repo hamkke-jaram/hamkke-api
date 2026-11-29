@@ -41,6 +41,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -688,6 +689,46 @@ class AiObservationFlowIntegrationTest {
         mvc.perform(auth(delete(path(childId, "/ai-consent")), parent)).andExpect(status().isNoContent());
         mvc.perform(auth(get(url), teacher)).andExpect(status().isNotFound());
         assertThat(observationCount(childId)).isZero();
+    }
+
+    @Test
+    void publishedResultLinkShowsReviewedContentOnlyToTheChildsParent() throws Exception {
+        Account parent = signup("PARENT");
+        Account otherParent = signup("PARENT");
+        Account teacher = signup("TEACHER");
+        long childId = createChild(parent);
+        long siblingId = createChild(parent);
+        agree(parent, childId);
+        link(parent, teacher, childId);
+        share(parent, childId, true, true);
+
+        long observationId = save(parent, childId, receiptFor(session(parent, childId))).at("/observation/id").asLong();
+        String url = path(childId, "/ai-observations/" + observationId);
+        mvc.perform(auth(get(url), parent)).andExpect(status().isNotFound());
+
+        long institutionId = save(teacher, childId, receiptFor(session(teacher, childId))).at("/observation/id").asLong();
+        mvc.perform(auth(get(path(childId, "/ai-observations/" + institutionId)), parent))
+                .andExpect(status().isNotFound());
+
+        Map<String,Object> guidance = reviewClaims(teacher.id(), childId, observationId);
+        mvc.perform(body(auth(post(url + "/review/publish"), teacher), Map.of("receipt", sign(guidance))))
+                .andExpect(status().isOk());
+
+        mvc.perform(get(url)).andExpect(status().isUnauthorized());
+        mvc.perform(auth(get(url), teacher)).andExpect(status().isNotFound());
+        mvc.perform(auth(get(url), otherParent)).andExpect(status().isNotFound());
+        mvc.perform(auth(get(path(siblingId, "/ai-observations/" + observationId)), parent))
+                .andExpect(status().isNotFound());
+        mvc.perform(auth(get(url), parent)).andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.id").value(observationId))
+                .andExpect(jsonPath("$.reviewStatus").value("PUBLISHED"))
+                .andExpect(jsonPath("$.summary").value(guidance.get("summary")))
+                .andExpect(jsonPath("$.moments").isEmpty())
+                .andExpect(jsonPath("$.publishedGuidance.recommendations[0].sourceId").value("source-1"));
+
+        mvc.perform(auth(delete(path(childId, "/ai-consent")), parent)).andExpect(status().isNoContent());
+        mvc.perform(auth(get(url), parent)).andExpect(status().isNotFound());
     }
 
     @Test

@@ -176,6 +176,17 @@ public class AiObservationService {
         return found.stream().map(o -> ObservationResponse.from(o, authorName(o, names), user.id(), user.isTeacher())).toList();
     }
 
+    @Transactional(readOnly = true)
+    public ObservationResponse publishedForOwner(AuthUser user, long childId, long observationId) {
+        access.requireOwner(user, childId);
+        AiObservation observation = observations.findByIdAndChildId(observationId, childId)
+                .filter(o -> o.getSource() == ObservationSource.HOME && o.getReviewStatus() == AiObservation.ReviewStatus.PUBLISHED)
+                .orElseThrow(ApiException::notFound);
+        ObservationResponse response = ObservationResponse.from(observation, null, user.id(), false);
+        if (response.publishedGuidance() == null) throw ApiException.notFound();
+        return response;
+    }
+
     /**
      * 가정 장면 요약 목록(최신순). 원본 관찰 대신 줄인 형태만 돌려준다.
      * <ul>

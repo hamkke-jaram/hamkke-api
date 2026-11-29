@@ -10,7 +10,9 @@ import kr.hamkkejaram.aiobs.AiObservationDtos.SaveObservationRequest;
 import kr.hamkkejaram.aiobs.AiObservationDtos.SaveObservationResponse;
 import kr.hamkkejaram.aiobs.AiObservationDtos.TeacherVisibilityRequest;
 import kr.hamkkejaram.security.AuthUser;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -76,6 +78,14 @@ public class AiObservationController {
                                           @RequestParam(defaultValue = "20") int limit,
                                           @RequestParam(required = false) Long beforeId) {
         return service.list(user, childId, limit, beforeId);
+    }
+
+    /** 보호자가 공유된 링크를 열었을 때 교사가 전달한 결과만 조회한다. */
+    @GetMapping("/ai-observations/{observationId}")
+    public ResponseEntity<ObservationResponse> published(@AuthenticationPrincipal AuthUser user,
+                                                         @PathVariable long childId, @PathVariable long observationId) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(service.publishedForOwner(user, childId, observationId));
     }
 
     /** 가정 장면 요약 목록(선생님용으로 줄인 형태). 보호자는 미리보기로, 선생님은 공유가 켜져 있을 때 본다. */
